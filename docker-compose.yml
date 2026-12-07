@@ -17,7 +17,7 @@ services:
       N8N_HOST: localhost
       N8N_PORT: "5678"
       N8N_PROTOCOL: http
-      WEBHOOK_URL: ${N8N_WEBHOOK_BASE_URL:-http://localhost:5678/}
+      WEBHOOK_URL: http://localhost:5678/
       # The Code nodes read LENDLOOP_WEBHOOK_SECRET and CONVEX_SITE_URL through
       # $env, so environment access must be allowed for workflow nodes. Only
       # trusted people should have editor access to this instance.

@@ -33,6 +33,7 @@ yarn-error.log*
 # env files (only the documented examples are committed)
 .env*
 !.env.example
+!.env.convex.example
 !**/.env.example
 
 # convex local deployment state (anonymous / local backend)
