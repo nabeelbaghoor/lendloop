@@ -1,0 +1,214 @@
+{
+  "id": "LLreqNotify00001",
+  "name": "LendLoop: Request notifications",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-request-events",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "50b39361-98f5-4acc-be2d-c499313202f1",
+      "name": "Request event webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "d7845a38-dd62-4dd3-b791-e23dee1674f9"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Verify the HMAC-SHA256 signature Convex attached to this request.\n// Signed message: `${timestamp}.${rawBody}`. The shared secret comes from the\n// n8n environment (LENDLOOP_WEBHOOK_SECRET), never from this workflow file.\nconst crypto = require('crypto');\n\nconst MAX_SKEW_SECONDS = 300;\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET;\nconst headers = $input.first().json.headers || {};\nconst timestamp = String(headers['x-lendloop-timestamp'] || '');\nconst signature = String(headers['x-lendloop-signature'] || '');\n\nconst reject = (reason) => {\n  // Log the reason only: no payload, no personal data.\n  console.warn(`[lendloop] rejected request event: ${reason}`);\n  return [{ json: { verified: false, reason } }];\n};\n\nif (!secret || secret.length < 32) return reject('secret_not_configured');\nif (!/^\\d{1,12}$/.test(timestamp)) return reject('malformed_timestamp');\nif (Math.abs(Date.now() / 1000 - Number(timestamp)) > MAX_SKEW_SECONDS) {\n  return reject('stale_timestamp');\n}\nif (!/^v1=[0-9a-f]{64}$/.test(signature)) return reject('malformed_signature');\n\n// Verify against the exact bytes received, not a re-serialized copy.\nconst rawBody = (await this.helpers.getBinaryDataBuffer(0, 'data')).toString('utf8');\nconst expected = crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest();\nconst provided = Buffer.from(signature.slice(3), 'hex');\nif (!crypto.timingSafeEqual(expected, provided)) return reject('bad_signature');\n\nlet event;\ntry {\n  event = JSON.parse(rawBody);\n} catch (error) {\n  return reject('invalid_json');\n}\nif (event.type !== 'request.notification') return reject('unexpected_type');\n\n// Keep only what the notification needs. Headers and the raw body stop here.\nreturn [{\n  json: {\n    verified: true,\n    eventId: event.eventId,\n    event: event.event,\n    request: event.request,\n    recipient: event.recipient,\n  },\n}];\n"
+      },
+      "id": "f8247a21-a807-42e9-980e-06b072e1830e",
+      "name": "Verify signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4eb5bdb4-eb7b-4eb0-8460-3dcd329ad270",
+              "leftValue": "={{ $json.verified }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b6a9af17-74c3-455b-af2e-7d6e64e0f908",
+      "name": "Signature valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Turn the event into a short message using only the fields Convex sent.\nconst { eventId, event, request, recipient } = $json;\nconst tool = request.toolName;\nconst dates = `${request.startDate} to ${request.endDate}`;\n\nconst templates = {\n  'request.created': `someone asked to borrow your ${tool} (${dates}). Open LendLoop to approve or decline.`,\n  'request.approved': `your request for the ${tool} (${dates}) was approved.`,\n  'request.declined': `your request for the ${tool} (${dates}) was declined.`,\n  'request.cancelled': recipient.role === 'lender'\n    ? `a request for your ${tool} (${dates}) was cancelled by the borrower.`\n    : `your request for the ${tool} (${dates}) was cancelled because the listing was removed.`,\n  'request.returned': `thanks for returning the ${tool}. The loan is now closed.`,\n};\nconst text = templates[event];\nif (!text) throw new Error(`Unknown event type: ${event}`);\n\nreturn {\n  json: {\n    eventId,\n    to: { name: recipient.name, email: recipient.email },\n    subject: `LendLoop: ${tool}`,\n    text: `Hi ${recipient.name}, ${text}`,\n  },\n};\n"
+      },
+      "id": "d710b5a5-a140-4edb-8eab-6af2c2c75ba2",
+      "name": "Compose message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Mock delivery: logs instead of sending. Replace this node with an Email or\n// Slack node in production; the retry settings on this node still apply.\n// Convex retries until it gets a 2xx, so deduplicate on eventId to avoid a\n// second message when only the HTTP response was lost.\nconst seen = $getWorkflowStaticData('global');\nseen.sentEventIds = seen.sentEventIds || {};\nconst { eventId, to, subject } = $json;\n\nif (seen.sentEventIds[eventId]) {\n  return { json: { eventId, delivered: true, duplicate: true } };\n}\n\n// Logs carry a masked address and the subject only, never the message body.\nconst maskedEmail = to.email ? to.email.replace(/^(.).*(@.*)$/, '$1***$2') : 'no email on file';\nconsole.log(`[lendloop] notification to ${maskedEmail}: ${subject}`);\n\nseen.sentEventIds[eventId] = Date.now();\nconst cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;\nfor (const [id, sentAt] of Object.entries(seen.sentEventIds)) {\n  if (sentAt < cutoff) delete seen.sentEventIds[id];\n}\nreturn { json: { eventId, delivered: true, duplicate: false } };\n"
+      },
+      "id": "b6e279b5-c06b-4f96-8536-8d15e2c82011",
+      "name": "Send notification (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -100
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, eventId: $json.eventId, duplicate: $json.duplicate === true }) }}",
+        "options": {}
+      },
+      "id": "60f60525-e15d-4a08-a7ba-803d0bf2ac16",
+      "name": "Respond 200 delivered",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\": false, \"error\": \"invalid_signature\"}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "01fb45f9-0f4f-4716-a9e9-8b744bff1ad0",
+      "name": "Respond 401 rejected",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        120
+      ]
+    }
+  ],
+  "connections": {
+    "Request event webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature": {
+      "main": [
+        [
+          {
+            "node": "Signature valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature valid?": {
+      "main": [
+        [
+          {
+            "node": "Compose message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401 rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose message": {
+      "main": [
+        [
+          {
+            "node": "Send notification (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send notification (mock)": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 delivered",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "LLerrorHandler01"
+  },
+  "pinData": {},
+  "versionId": "07c53824-beca-48c8-9377-a0a5108390f8",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

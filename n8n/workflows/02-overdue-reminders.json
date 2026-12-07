@@ -1,0 +1,271 @@
+{
+  "id": "LLoverdueRemind1",
+  "name": "LendLoop: Overdue reminders",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "id": "0c70acbd-a270-4e4c-adea-6918de60f83f",
+      "name": "Every day at 09:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "5f0c1e2a-7b8d-4c3e-9a1f-2d6b8e4c7a90",
+      "name": "Run now (manual test)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Ask Convex for overdue loans. The request is signed with HMAC-SHA256 over\n// `${timestamp}.${body}`; Convex rejects it if the signature or time is off.\nconst crypto = require('crypto');\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET;\nif (!secret || secret.length < 32) {\n  throw new Error('LENDLOOP_WEBHOOK_SECRET is not configured');\n}\nconst sign = (body) => {\n  const timestamp = Math.floor(Date.now() / 1000).toString();\n  const digest = crypto.createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');\n  return { body, timestamp, signature: `v1=${digest}` };\n};\n\nconst body = JSON.stringify({ type: 'overdue.fetch', requestedAt: new Date().toISOString() });\nreturn [{ json: sign(body) }];\n"
+      },
+      "id": "c1d49632-5492-4c64-9caf-758d4be18293",
+      "name": "Sign fetch request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONVEX_SITE_URL }}/n8n/overdue-loans",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "1a680938-5fdf-4b62-ab71-72f8091937d8",
+      "name": "Fetch overdue loans",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per overdue loan. No loans means the workflow simply ends here.\nconst { loans = [], asOf } = $input.first().json;\nconsole.log(`[lendloop] ${loans.length} overdue loan(s) as of ${asOf}`);\nreturn loans.map((loan) => ({ json: loan }));\n"
+      },
+      "id": "8af1a022-58a8-4de0-bab6-81a986fc658c",
+      "name": "One item per loan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Mock reminder: logs instead of emailing. If this throws (after the node's\n// retries), the item goes to the error output and is reported as failed.\nconst { loanId, reminderKey, toolName, dueDate, daysOverdue, borrower } = $json;\nif (!borrower || !borrower.email) {\n  throw new Error('Borrower has no email address on file');\n}\nconst maskedEmail = borrower.email.replace(/^(.).*(@.*)$/, '$1***$2');\nconsole.log(`[lendloop] reminder to ${maskedEmail}: \"${toolName}\" was due ${dueDate} (${daysOverdue} day(s) overdue)`);\nreturn { json: { loanId, reminderKey, status: 'sent' } };\n"
+      },
+      "id": "39c166d8-bc1e-441e-a1ea-2e3794b3c9a0",
+      "name": "Send reminder (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Both outputs of the send step arrive here. The idempotency key (loan + day)\n// lets Convex ignore duplicates if this call or the whole run is retried.\nconst crypto = require('crypto');\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET;\nif (!secret || secret.length < 32) {\n  throw new Error('LENDLOOP_WEBHOOK_SECRET is not configured');\n}\nconst sign = (body) => {\n  const timestamp = Math.floor(Date.now() / 1000).toString();\n  const digest = crypto.createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');\n  return { body, timestamp, signature: `v1=${digest}` };\n};\n\nconst loan = $('One item per loan').item.json;\nconst failed = $json.status !== 'sent';\nconst body = JSON.stringify({\n  type: 'reminder.result',\n  loanId: loan.loanId,\n  idempotencyKey: loan.reminderKey,\n  status: failed ? 'failed' : 'sent',\n  ...(failed ? { error: String($json.error || 'Reminder could not be sent').slice(0, 300) } : {}),\n});\nreturn { json: sign(body) };\n"
+      },
+      "id": "349d6be9-9576-4843-9a3d-3a1e11c51c3c",
+      "name": "Sign reminder result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONVEX_SITE_URL }}/n8n/reminder-result",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "b70eb854-928b-4c3c-bd49-db2164b10ab9",
+      "name": "Report reminder result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1340,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "Every day at 09:00": {
+      "main": [
+        [
+          {
+            "node": "Sign fetch request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now (manual test)": {
+      "main": [
+        [
+          {
+            "node": "Sign fetch request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign fetch request": {
+      "main": [
+        [
+          {
+            "node": "Fetch overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch overdue loans": {
+      "main": [
+        [
+          {
+            "node": "One item per loan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per loan": {
+      "main": [
+        [
+          {
+            "node": "Send reminder (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send reminder (mock)": {
+      "main": [
+        [
+          {
+            "node": "Sign reminder result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sign reminder result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign reminder result": {
+      "main": [
+        [
+          {
+            "node": "Report reminder result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "LLerrorHandler01"
+  },
+  "pinData": {},
+  "versionId": "e07d0ca5-4633-4604-86e7-44f110036de8",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

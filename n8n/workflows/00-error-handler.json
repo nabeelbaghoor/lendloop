@@ -1,0 +1,105 @@
+{
+  "id": "LLerrorHandler01",
+  "name": "LendLoop: Error handler",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "dc38e692-f23e-4a95-bae9-2498ed51f9d9",
+      "name": "On workflow error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runs whenever a LendLoop workflow fails. Logs the failure and sends a\n// minimal, signed report to Convex so it shows up in the admin view.\nconst { execution = {}, trigger = {}, workflow = {} } = $input.first().json;\nconst error = execution.error || trigger.error || {};\nconst executionId = String(execution.id || `trigger-${workflow.id || 'unknown'}-${Date.now()}`);\nconst nodeName = String(execution.lastNodeExecuted || (error.node && error.node.name) || '').slice(0, 120);\nconst report = {\n  type: 'workflow.error',\n  executionId,\n  workflowName: String(workflow.name || 'Unknown workflow').slice(0, 120),\n  ...(nodeName ? { nodeName } : {}),\n  message: String(error.message || 'Unknown error').slice(0, 500),\n};\nconsole.error(`[lendloop] workflow \"${report.workflowName}\" failed at \"${nodeName}\" (execution ${executionId}): ${report.message}`);\n\nconst crypto = require('crypto');\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET;\nif (!secret || secret.length < 32) {\n  throw new Error('LENDLOOP_WEBHOOK_SECRET is not configured');\n}\nconst sign = (body) => {\n  const timestamp = Math.floor(Date.now() / 1000).toString();\n  const digest = crypto.createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');\n  return { body, timestamp, signature: `v1=${digest}` };\n};\n\nreturn [{ json: sign(JSON.stringify(report)) }];\n"
+      },
+      "id": "95f4c29c-fd88-4bf9-8249-ffa200ca23aa",
+      "name": "Build failure report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONVEX_SITE_URL }}/n8n/workflow-error",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "e9e53738-9375-4af7-9287-ae52e4d71c91",
+      "name": "Report failure to LendLoop",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "On workflow error": {
+      "main": [
+        [
+          {
+            "node": "Build failure report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build failure report": {
+      "main": [
+        [
+          {
+            "node": "Report failure to LendLoop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "versionId": "cc76e654-e296-4f9b-a734-2ff84eeb13a3",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}
