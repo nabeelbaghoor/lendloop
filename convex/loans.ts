@@ -32,6 +32,7 @@ const LIST_LIMIT = 100;
 const activityValidator = v.object({
   kind: automationKindValidator,
   event: v.optional(requestEventValidator),
+  recipientRole: v.optional(v.union(v.literal("lender"), v.literal("borrower"))),
   status: automationStatusValidator,
   attempts: v.number(),
   at: v.number(),
@@ -85,6 +86,12 @@ async function toLoanView(
     activity: events.map((e) => ({
       kind: e.kind,
       event: e.event,
+      recipientRole:
+        e.recipientId === undefined
+          ? undefined
+          : e.recipientId === loan.ownerId
+            ? ("lender" as const)
+            : ("borrower" as const),
       status: e.status,
       attempts: e.attempts,
       at: e.completedAt ?? e._creationTime,
