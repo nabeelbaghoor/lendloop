@@ -35,6 +35,16 @@ export function retryDelayMs(attempt: number, random: number = Math.random()) {
 // 1. Request notifications: Convex -> n8n
 // ---------------------------------------------------------------------------
 
+// The status the event announces, independent of later changes to the loan
+// (a retried "created" event must not claim the request was approved).
+const STATUS_FOR_EVENT = {
+  "request.created": "pending",
+  "request.approved": "approved",
+  "request.declined": "declined",
+  "request.cancelled": "cancelled",
+  "request.returned": "returned",
+} as const;
+
 /**
  * The exact payload n8n receives. Data minimization: the recipient's display
  * name and email (needed to address the message) plus what the message says.
@@ -81,7 +91,7 @@ export const requestEventPayload = internalQuery({
       occurredAt: new Date(event._creationTime).toISOString(),
       request: {
         id: loan._id,
-        status: loan.status,
+        status: STATUS_FOR_EVENT[event.event],
         toolName: loan.toolName,
         startDate: loan.startDate,
         endDate: loan.endDate,
